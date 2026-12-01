@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.2 (2026-11-30)
+
+### Fixed
+
+- External graph reloads keep the Order remaining view open and preserve
+  picks and selection where the updated graph allows.
+
 ## 1.6.1 (2026-11-18)
 
 ### Fixed

@@ -26,21 +26,23 @@ func NewOrder(g *Graph) *Order {
 func (o *Order) Available() []NodeID {
 	available := make([]NodeID, 0)
 	for _, id := range o.graph.order {
-		if _, done := o.processed[id]; done {
-			continue
-		}
-		blocked := false
-		for parent := range o.graph.parents[id] {
-			if _, done := o.processed[parent]; !done {
-				blocked = true
-				break
-			}
-		}
-		if !blocked {
+		if o.canPick(id) {
 			available = append(available, id)
 		}
 	}
 	return available
+}
+
+func (o *Order) canPick(id NodeID) bool {
+	if _, done := o.processed[id]; done {
+		return false
+	}
+	for parent := range o.graph.parents[id] {
+		if _, done := o.processed[parent]; !done {
+			return false
+		}
+	}
+	return true
 }
 
 func (o *Order) Pick(id NodeID) error {
@@ -48,14 +50,12 @@ func (o *Order) Pick(id NodeID) error {
 	if !o.graph.HasNode(id) {
 		return fmt.Errorf("%w: %s", ErrUnknownNode, id)
 	}
-	for _, available := range o.Available() {
-		if available == id {
-			o.processed[id] = struct{}{}
-			o.output = append(o.output, id)
-			return nil
-		}
+	if !o.canPick(id) {
+		return fmt.Errorf("node %s is blocked", id)
 	}
-	return fmt.Errorf("node %s is blocked", id)
+	o.processed[id] = struct{}{}
+	o.output = append(o.output, id)
+	return nil
 }
 
 func (o *Order) Undo() bool {

@@ -66,9 +66,11 @@ child, or a downstream node a parent. Toggling a node undone also toggles its
 completed descendants undone, so completion state stays dependency-valid.
 
 The TUI automatically reloads valid changes made to the file by another
-process. An external reload clears the TUI's undo history. Invalid external
-contents stay on disk and are reported instead of replacing the current view;
-the TUI also refuses to autosave over a file that changed unexpectedly.
+process. The Order remaining view keeps your progress and highlighted item
+where possible. Picks that are deleted, completed, or blocked in the updated
+graph leave the order. A reload clears undo history for graph edits. Invalid
+external contents stay on disk and the TUI reports the error. The TUI also
+refuses to autosave over a file that changed unexpectedly.
 
 Open an example graph:
 
