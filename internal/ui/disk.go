@@ -12,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/tunesmith/dagim/internal/dagimfile"
+	"github.com/tunesmith/dagim/internal/graph"
 )
 
 const diskCheckInterval = 500 * time.Millisecond
@@ -89,9 +90,20 @@ func (m Model) refreshFromDisk(check diskContents) Model {
 	m.diskVersionKnown = true
 	m.dirty = false
 	m.undoStack = nil
-	m.order = nil
 	m = m.ensureCurrent()
-	m.cursor = clampedCursor(m.cursor, len(m.relationItems()))
+	m.message = "reloaded changes from disk"
+	if m.current == "" {
+		m.mode = modeNode
+		m.promptAction = promptNone
+	}
+	if m.order != nil && (m.mode == modeOrder ||
+		m.mode == modeCheck && m.previous == modeOrder ||
+		m.mode == modePrompt && m.promptAction == promptExportOrder) {
+		m = m.refreshOrder()
+	} else {
+		m.order = nil
+		m.cursor = clampedCursor(m.cursor, len(m.relationItems()))
+	}
 	m.readyCursor = clampedCursor(m.readyCursor, len(m.readyItems()))
 	m.leavesCursor = clampedCursor(m.leavesCursor, len(m.visibleLeaves()))
 	if m.mode == modeGraphMap {
@@ -101,8 +113,6 @@ func (m Model) refreshFromDisk(check diskContents) Model {
 	}
 
 	switch m.mode {
-	case modeOrder:
-		m.mode = stableUndoMode(m.orderReturn)
 	case modeConfirmDelete, modeConfirmRewrite, modeConfirmReset, modeConfirmQuit:
 		m.mode = stableUndoMode(m.previous)
 	case modePrompt:
@@ -118,10 +128,35 @@ func (m Model) refreshFromDisk(check diskContents) Model {
 			}
 		}
 	}
-	if len(m.g.Nodes()) == 0 {
-		m.mode = modeNode
+	return m
+}
+
+func (m Model) refreshOrder() Model {
+	oldAvailable := m.order.Available()
+	oldOutput := m.order.Output()
+	m.order = graph.NewOrder(m.g)
+	var dropped int
+	for _, id := range oldOutput {
+		if err := m.order.Pick(id); err != nil {
+			dropped++
+		}
 	}
-	m.message = "reloaded changes from disk"
+
+	available := m.order.Available()
+	cursor := clampedCursor(m.cursor, len(available))
+	if m.cursor >= 0 && m.cursor < len(oldAvailable) {
+		if index := indexOfID(available, oldAvailable[m.cursor]); index >= 0 {
+			cursor = index
+		}
+	}
+	m.cursor = cursor
+	if dropped > 0 {
+		m.message += fmt.Sprintf("; removed %d from the order", dropped)
+		if m.mode == modePrompt {
+			m.mode = modeOrder
+			m.promptAction = promptNone
+		}
+	}
 	return m
 }
 

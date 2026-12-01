@@ -5,8 +5,11 @@ package ui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/tunesmith/dagim/internal/dagimfile"
 	"github.com/tunesmith/dagim/internal/graph"
@@ -42,6 +45,135 @@ func TestDiskCheckReloadsExternalChanges(t *testing.T) {
 	}
 	if next.message != "reloaded changes from disk" {
 		t.Fatalf("message = %q", next.message)
+	}
+}
+
+func TestDiskCheckPreservesOrderProgressAndSelection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.dagim")
+	initial := graph.New()
+	must(t, initial.AddNodeWithID("first", "First pickup"))
+	must(t, initial.AddNodeWithID("second", "Second pickup"))
+	must(t, initial.AddNodeWithID("selected", "Selected pickup"))
+	must(t, initial.AddEdge("first", "second"))
+	mustSaveGraph(t, path, initial)
+	m := New(path, initial)
+	m.width, m.height = 40, 9
+	for _, key := range "o j" {
+		next, _ := m.Update(runeKey(key))
+		m = next.(Model)
+	}
+
+	external := initial.Clone()
+	must(t, external.AddNodeWithID("new", "New pickup"))
+	if !external.MoveTo("new", 0) {
+		t.Fatal("could not move new node to the front")
+	}
+	mustSaveGraph(t, path, external)
+	next, _ := m.Update(diskCheckMsg{})
+	m = next.(Model)
+	if m.mode != modeOrder || m.order == nil {
+		t.Fatal("reload left the order view")
+	}
+	if got := m.order.Output(); !slices.Equal(got, []graph.NodeID{"first"}) {
+		t.Fatalf("order after reload = %v, want [first]", got)
+	}
+	if available := m.order.Available(); !slices.Equal(available, []graph.NodeID{"new", "second", "selected"}) || m.cursor != 2 {
+		t.Fatalf("available = %v, cursor = %d, want selected in the third row", available, m.cursor)
+	}
+	assertGlobalSelectionVisible(t, m)
+
+	next, _ = m.Update(runeKey(' '))
+	m = next.(Model)
+	if got := m.order.Output(); !slices.Equal(got, []graph.NodeID{"first", "selected"}) {
+		t.Fatalf("order after next pick = %v, want [first selected]", got)
+	}
+	next, _ = m.Update(runeKey('u'))
+	if got := next.(Model).order.Output(); !slices.Equal(got, []graph.NodeID{"first"}) {
+		t.Fatalf("order after undo = %v, want [first]", got)
+	}
+}
+
+func TestDiskCheckDropsInvalidPicksAndReturnsFromExportPrompt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.dagim")
+	initial := graph.New()
+	ids := []graph.NodeID{"first", "blocked", "dependent", "deleted", "completed", "independent"}
+	for _, id := range ids {
+		must(t, initial.AddNodeWithID(id, string(id)))
+	}
+	must(t, initial.AddEdge("blocked", "dependent"))
+	must(t, initial.AddEdge("completed", "independent"))
+	mustSaveGraph(t, path, initial)
+	m := New(path, initial)
+	for _, key := range "o" + strings.Repeat(" ", len(ids)) + "e" {
+		next, _ := m.Update(runeKey(key))
+		m = next.(Model)
+	}
+
+	external := initial.Clone()
+	must(t, external.AddNodeWithID("gate", "New prerequisite"))
+	must(t, external.AddEdge("gate", "blocked"))
+	must(t, external.DeleteNode("deleted"))
+	must(t, external.MarkComplete("completed"))
+	mustSaveGraph(t, path, external)
+	next, _ := m.Update(diskCheckMsg{})
+	m = next.(Model)
+
+	if m.mode != modeOrder || m.promptAction != promptNone || m.order == nil {
+		t.Fatal("reload did not return to the order view to review changed picks")
+	}
+	if got := m.order.Output(); !slices.Equal(got, []graph.NodeID{"first", "independent"}) {
+		t.Fatalf("order after reload = %v, want [first independent]", got)
+	}
+	if got := m.order.Available(); !slices.Equal(got, []graph.NodeID{"gate"}) || m.cursor != 0 {
+		t.Fatalf("available after reload = %v, cursor = %d, want gate selected", got, m.cursor)
+	}
+	if !strings.Contains(m.View(), "removed 4 from the order") {
+		t.Fatalf("missing status for dropped order picks in %q", m.View())
+	}
+}
+
+func TestDiskCheckPreservesOrderUnderCheckAndExport(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shared.dagim")
+	initial := graph.New()
+	must(t, initial.AddNodeWithID("first", "Original text"))
+	mustSaveGraph(t, path, initial)
+	m := New(path, initial)
+	for _, key := range "o C" {
+		next, _ := m.Update(runeKey(key))
+		m = next.(Model)
+	}
+
+	external := initial.Clone()
+	must(t, external.EditNodeText("first", "Updated text"))
+	mustSaveGraph(t, path, external)
+	next, _ := m.Update(diskCheckMsg{})
+	m = next.(Model)
+	if m.mode != modeCheck {
+		t.Fatal("reload left the check screen")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(Model)
+	if m.mode != modeOrder || m.order == nil {
+		t.Fatal("leaving check did not return to the order")
+	}
+
+	next, _ = m.Update(runeKey('e'))
+	m = next.(Model)
+	export := filepath.Join(dir, "custom-order.txt")
+	m.input.SetValue(export)
+	must(t, external.AddNodeWithID("new", "New node"))
+	mustSaveGraph(t, path, external)
+	next, _ = m.Update(diskCheckMsg{})
+	m = next.(Model)
+	if m.mode != modePrompt || m.input.Value() != export {
+		t.Fatal("reload did not preserve the export prompt and path")
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	data, err := os.ReadFile(export)
+	if err != nil || string(data) != "Updated text\n" || m.mode != modeOrder {
+		t.Fatalf("export = %q, error = %v, mode = %v", data, err, m.mode)
 	}
 }
 
